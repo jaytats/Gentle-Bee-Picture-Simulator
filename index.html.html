@@ -1,0 +1,426 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Beehive Construction Simulation — Standalone</title>
+  <style>
+    :root{
+      --bg:#0b0f14;
+      --ink:#d7e3f1;
+      --muted:#8aa0b8;
+      --accent:#ffd34d;
+      --panel:rgba(255,255,255,.045);
+      --border:rgba(255,255,255,.10);
+      --grid:#1b2532;
+    }
+    *{box-sizing:border-box}
+    html,body{height:100%}
+    body{margin:0;background:radial-gradient(1200px 900px at 20% -10%, #14202d 0, var(--bg) 60%);color:var(--ink);font:500 14px/1.25 system-ui,-apple-system,Segoe UI,Inter,Roboto,Arial;overflow:hidden}
+    header{position:fixed;inset:16px 16px auto 16px;z-index:3;display:flex;gap:12px;align-items:center;justify-content:space-between}
+    .brand{font-weight:800;letter-spacing:.3px;font-size:18px;background:linear-gradient(180deg,#cfe7ff,#8ecaff);-
+webkit-background-clip:text;background-clip:text;color:transparent}
+    .legend{display:flex;gap:14px;align-items:center;flex-wrap:wrap}
+    .chip{display:flex;gap:8px;align-items:center;color:var(--muted)}
+    .sw{width:14px;height:14px;border-radius:3px}
+    .sw.grid{background:var(--grid)}
+    .sw.built{background:#233247}
+    .sw.honey{background:linear-gradient(135deg,#fde68a,#f59e0b)}
+    .sw.bee{background:radial-gradient(circle at 30% 30%, #fff 0 25%, #222 26% 60%, transparent 61%)}
+
+    canvas{position:fixed;inset:0;width:100vw;height:100vh;display:block}
+
+    .panel{position:fixed;inset:auto 16px 16px 16px;z-index:3;background:var(--panel);border:1px solid var(--border);backdrop-filter:blur(12px) saturate(130%);border-radius:16px;padding:14px 16px;display:grid;gap:12px;grid-template-columns:repeat(6,minmax(120px,1fr))}
+    .control{display:flex;flex-direction:column;gap:6px}
+    .control label{color:var(--muted);font-size:12px}
+    input[type=range]{width:100%}
+    input[type=range]::-webkit-slider-thumb{appearance:none;width:16px;height:16px;border-radius:50%;background:var(--accent);border:0;box-shadow:0 0 0 4px rgba(255,211,77,.25)}
+    input[type=range]::-webkit-slider-runnable-track{height:4px;border-radius:999px;background:linear-gradient(90deg,#20304a,#3b4962)}
+    .btnrow{display:flex;gap:8px;align-items:center}
+    button{cursor:pointer;border:1px solid var(--border);color:var(--ink);background:linear-gradient(180deg,#1a2535,#121a26);padding:10px 12px;border-radius:12px;font-weight:700}
+    button.primary{background:linear-gradient(180deg,#ffd34d,#ffb703);color:#14120a}
+
+    @media (max-width: 980px){.panel{grid-template-columns:repeat(2,minmax(140px,1fr));max-height:38vh;overflow:auto}}
+
+    #diag{position:fixed;right:12px;top:12px;background:#1f2937;color:#e2e8f0;border:1px solid #334155;border-radius:10px;padding:6px 8px;font-size:11px;display:none;z-index:5}
+    #diag.fail{display:inline-block;background:#3f1d20;border-color:#7f1d1d}
+  </style>
+</head>
+<body>
+  <header>
+    <div class="brand">🐝 Beehive Construction Simulation</div>
+    <div class="legend">
+      <div class="chip"><span class="sw grid"></span> Hex grid</div>
+      <div class="chip"><span class="sw built"></span> Built cell</div>
+      <div class="chip"><span class="sw honey"></span> Honey level</div>
+      <div class="chip"><span class="sw bee"></span> Worker</div>
+    </div>
+  </header>
+
+  <canvas id="sim"></canvas>
+  <div id="diag">Diagnostics…</div>
+
+  <section class="panel" aria-label="Controls">
+    <div class="control">
+      <label for="size">Colony size <strong id="sizeVal">80</strong> bees</label>
+      <input id="size" type="range" min="10" max="400" step="1" value="80" />
+    </div>
+    <div class="control">
+      <label for="resource">Resource availability <strong id="resVal">0.70</strong></label>
+      <input id="resource" type="range" min="0" max="1" step="0.01" value="0.70" />
+    </div>
+    <div class="control">
+      <label for="speed">Simulation speed <strong id="spdVal">1.00×</strong></label>
+      <input id="speed" type="range" min="0.25" max="3" step="0.05" value="1" />
+    </div>
+    <div class="control">
+      <label for="scale">Hive scale <strong id="sclVal">1.00</strong></label>
+      <input id="scale" type="range" min="0.6" max="1.6" step="0.01" value="1" />
+    </div>
+    <div class="control">
+      <label for="trail">Bee trail length <strong id="trlVal">28</strong></label>
+      <input id="trail" type="range" min="6" max="80" step="1" value="28" />
+    </div>
+    <div class="btnrow">
+      <button class="primary" id="toggle">⏯ Start</button>
+      <button id="reset">🔁 Reset</button>
+    </div>
+  </section>
+
+<script>
+(() => {
+  const canvas = document.getElementById('sim');
+  const ctx = canvas.getContext('2d');
+  const DPR = Math.min(2, window.devicePixelRatio || 1);
+  const SQRT3 = Math.sqrt(3);
+  const dirs = [ [1,0],[1,-1],[0,-1],[-1,0],[-1,1],[0,1] ];
+  const diag = document.getElementById('diag');
+
+  // Controls
+  const elSize = document.getElementById('size');
+  const elRes = document.getElementById('resource');
+  const elSpeed = document.getElementById('speed');
+  const elScale = document.getElementById('scale');
+  const elTrail = document.getElementById('trail');
+  const sizeVal = document.getElementById('sizeVal');
+  const resVal = document.getElementById('resVal');
+  const spdVal = document.getElementById('spdVal');
+  const sclVal = document.getElementById('sclVal');
+  const trlVal = document.getElementById('trlVal');
+  const btnToggle = document.getElementById('toggle');
+  const btnReset = document.getElementById('reset');
+
+  let running = false;
+  let timeScale = +elSpeed.value;
+  let hiveScale = +elScale.value;
+  let beeTrailLen = +elTrail.value|0;
+
+  const state = {
+    bees: [],
+    cells: new Map(), // key:"q,r" => {built:boolean, honey:0..1, x,y}
+    boundary: new Set(), // keys of not-built cells bordering built ones
+    stores: 0,
+    cellSize: 16,
+    radius: 26,
+    entrance: {x:0, y:0},
+    field: {x:0, y:0},
+    lastTs: 0
+  };
+
+  // --- Layout helpers
+  function center(){ return {x: canvas.width/(2*DPR), y: canvas.height/(2*DPR)} }
+  function resize(){
+    canvas.width = canvas.clientWidth * DPR;
+    canvas.height = canvas.clientHeight * DPR;
+    ctx.setTransform(DPR,0,0,DPR,0,0);
+    const C = center();
+    state.entrance.x = C.x; state.entrance.y = canvas.height/DPR - 80;
+    state.field.x = canvas.width/DPR - 120; state.field.y = 80;
+    recalcPositions(); // keep hive centered after any resize/zoom
+  }
+  window.addEventListener('resize', resize, {passive:true});
+
+  // --- Hex math
+  function axialToPixel(q,r){
+    const s = state.cellSize * hiveScale;
+    const x = s * (SQRT3*(q + r/2));
+    const y = s * (3/2 * r);
+    const c = center();
+    return {x: c.x + x, y: c.y + y};
+  }
+  function key(q,r){return q+","+r}
+
+  // --- Grid generation
+  function pregenGrid(){
+    state.cells.clear();
+    state.boundary.clear();
+    const R = state.radius;
+    for(let q=-R; q<=R; q++){
+      const r1 = Math.max(-R, -q-R), r2 = Math.min(R, -q+R);
+      for(let r=r1; r<=r2; r++){
+        const p = axialToPixel(q,r);
+        state.cells.set(key(q,r), {built:false, honey:0, q, r, x:p.x, y:p.y});
+      }
+    }
+    const c = state.cells.get('0,0');
+    if(c) c.built = true; // seed in the center
+    updateBoundary();
+  }
+  function recalcPositions(){
+    for(const c of state.cells.values()){
+      const p = axialToPixel(c.q,c.r); c.x = p.x; c.y = p.y;
+    }
+  }
+  function updateBoundary(){
+    state.boundary.clear();
+    for(const c of state.cells.values()){
+      if(!c.built){
+        for(const [dq,dr] of dirs){
+          const n = state.cells.get(key(c.q+dq, c.r+dr));
+          if(n && n.built){ state.boundary.add(key(c.q,c.r)); break; }
+        }
+      }
+    }
+  }
+
+  // --- Build & storage dynamics
+  function buildStep(dt){
+    const colonySize = +elSize.value|0;
+    const resource = +elRes.value;
+
+    // nectar inflow
+    const foragers = Math.max(0, Math.round(colonySize * (0.35 + 0.3*resource)));
+    const nectarRate = resource * 0.06 * timeScale;
+    state.stores += foragers * nectarRate * dt;
+
+    // fill honey gradually into built cells
+    if(state.stores > 0){
+      const built = builtCellList;
+      for(let i=0;i<Math.min(10,built.length);i++){
+        const c = built[(Math.random()*built.length)|0];
+        const space = 1 - c.honey;
+        if(space>0){
+          const d = Math.min(space, state.stores*0.002);
+          c.honey += d; state.stores -= d;
+          if(state.stores<=0) break;
+        }
+      }
+    }
+
+    // occasionally construct a new cell on the boundary
+    const buildNeed = 2.0;
+    const buildProb = 0.25 + resource*0.6;
+    if(state.stores >= buildNeed && Math.random() < buildProb * dt/400){
+      const options = Array.from(state.boundary);
+      if(options.length){
+        const pickKey = options[(Math.random()*options.length)|0];
+        const c = state.cells.get(pickKey);
+        if(c){ c.built = true; c.honey = 0; state.stores -= buildNeed*0.8; }
+        updateBoundary();
+      }
+    }
+  }
+
+  // --- Need-based targeting helpers
+  function isFrontier(c){
+    // A built cell is frontier if it has at least one neighbor not built
+    for(const [dq,dr] of dirs){
+      const n = state.cells.get(key(c.q+dq, c.r+dr));
+      if(n && !n.built) return true;
+    }
+    return false;
+  }
+  function pickNeedyCell(){
+    // Weighted selection favoring low-honey, frontier, and further-from-center cells
+    const C = center();
+    let pool = [];
+    let total = 0;
+    const maxR = state.cellSize * hiveScale * (state.radius*1.1);
+    for(const c of builtCellList){
+      const need = 1 - c.honey;
+      if(need <= 0.01) continue; // essentially full
+      const frontier = isFrontier(c) ? 1.3 : 1.0;
+      const dist = Math.hypot(c.x - C.x, c.y - C.y);
+      const distNorm = Math.max(0, Math.min(1, dist / maxR));
+      const weight = (need*need) * (0.7 + 0.3*distNorm) * frontier;
+      pool.push([c, weight]); total += weight;
+    }
+    if(pool.length === 0){
+      // fallback: any built cell
+      if(builtCellList.length===0) return null;
+      return builtCellList[(Math.random()*builtCellList.length)|0];
+    }
+    let r = Math.random() * total;
+    for(const [c,w] of pool){ r -= w; if(r<=0) return c; }
+    return pool[pool.length-1][0];
+  }
+
+  // --- Bees
+  function spawnBees(){
+    state.bees.length = 0;
+    const N = +elSize.value|0;
+    for(let i=0;i<N;i++){
+      const p = jitter(state.entrance, 8);
+      const role = Math.random()<0.55 ? 'forage' : 'house';
+      const bee = {x:p.x,y:p.y,vx:0,vy:0,role,cargo:0,trail:[],target:{x:p.x,y:p.y},targetKey:null};
+      if(role==='forage') assignForageTarget(bee); else assignHouseTarget(bee);
+      state.bees.push(bee);
+    }
+  }
+  function assignForageTarget(b){ b.target = jitter(state.field,40); b.targetKey = null; }
+  function assignHouseTarget(b){
+    const c = pickNeedyCell();
+    if(c){ b.target = {x:c.x,y:c.y}; b.targetKey = key(c.q,c.r); }
+    else { // nowhere specific: head to entrance
+      b.target = jitter(state.entrance,10); b.targetKey=null;
+    }
+  }
+  function nearestWithSpace(x,y, eps){
+    let best=null, bd=1e9;
+    for(const c of state.cells.values()) if(c.built && (1-c.honey)>(eps||0)){
+      const d=(c.x-x)*(c.x-x)+(c.y-y)*(c.y-y);
+      if(d<bd){bd=d;best=c}
+    }
+    return best;
+  }
+  function updateBees(dt){
+    const resource = +elRes.value;
+    const N = +elSize.value|0;
+    if(state.bees.length !== N){
+      if(state.bees.length < N){
+        for(let i=state.bees.length;i<N;i++){
+          const bee = {x:state.entrance.x,y:state.entrance.y,vx:0,vy:0,role:Math.random()<0.55?'forage':'house',cargo:0,trail:[],target:{x:state.entrance.x,y:state.entrance.y},targetKey:null};
+          if(bee.role==='forage') assignForageTarget(bee); else assignHouseTarget(bee);
+          state.bees.push(bee);
+        }
+      } else state.bees.length = N;
+    }
+    const acc=0.0018*(0.7+resource)*timeScale, maxV=0.18*(1+0.6*resource)*timeScale, depositRate=0.003*timeScale;
+
+    for(const b of state.bees){
+      // Occasionally reconsider targets; house bees do this more often to spread out
+      if(b.role==='house' && Math.random()<0.006*timeScale){ assignHouseTarget(b); }
+      else if(b.role==='forage' && Math.random()<0.002*timeScale){ assignForageTarget(b); }
+
+      const dx=b.target.x-b.x, dy=b.target.y-b.y; const d2=dx*dx+dy*dy;
+      if(d2<16){
+        if(b.role==='forage'){
+          if(b.cargo<1){ b.cargo=Math.min(1,b.cargo+0.5+Math.random()*0.5*(+elRes.value)); b.role='house'; assignHouseTarget(b); }
+          else { b.role='house'; assignHouseTarget(b); }
+        } else {
+          if(b.cargo>0){
+            // If we have a keyed target, use it; otherwise find a nearby cell with space
+            let c = b.targetKey ? state.cells.get(b.targetKey) : null;
+            if(!c || !c.built || (1-c.honey)<=0.002){ c = nearestWithSpace(b.x,b.y,0.01); }
+            if(!c){ // nothing around: bleed cargo and head to entrance briefly
+              b.cargo = Math.max(0, b.cargo - depositRate*dt*0.5);
+              b.target = jitter(state.entrance,12); b.targetKey=null;
+            } else {
+              const space=Math.max(0,1-c.honey); const d=Math.min(space,Math.min(b.cargo,depositRate*dt)); c.honey+=d; b.cargo-=d;
+              b.target = {x:c.x,y:c.y}; b.targetKey = key(c.q,c.r);
+              if(space-d<=0.001){ // choose a new needy cell to continue distribution
+                assignHouseTarget(b);
+              }
+            }
+          } else {
+            // No cargo: either go forage, or reassign to a needy cell to help evaporate nectar (visual)
+            if(Math.random()<0.45) { b.role='forage'; assignForageTarget(b); }
+            else assignHouseTarget(b);
+          }
+        }
+      }
+
+      const theta=Math.atan2(dy,dx); b.vx+=Math.cos(theta)*acc*dt; b.vy+=Math.sin(theta)*acc*dt;
+      const v=Math.hypot(b.vx,b.vy), lim=maxV*(0.7+0.3*Math.random()); if(v>lim){ b.vx=b.vx/v*lim; b.vy=b.vy/v*lim; }
+      b.vx+=(Math.random()*2-1)*0.0008*dt; b.vy+=(Math.random()*2-1)*0.0008*dt;
+      b.x+=b.vx*dt; b.y+=b.vy*dt;
+      const w=canvas.width/DPR,h=canvas.height/DPR; if(b.x<16||b.x>w-16||b.y<16||b.y>h-16){ b.target=jitter(center(),80); b.targetKey=null; }
+      b.trail.push({x:b.x,y:b.y}); if(b.trail.length>beeTrailLen) b.trail.shift();
+    }
+  }
+
+  // --- Drawing
+  function hexPath(x,y,r){ ctx.beginPath(); for(let i=0;i<6;i++){ const a=Math.PI/180*(60*i+30); const px=x+r*Math.cos(a), py=y+r*Math.sin(a); i?ctx.lineTo(px,py):ctx.moveTo(px,py);} ctx.closePath(); }
+  function honeyColor(t){ // smooth pale -> deep
+    t=Math.max(0,Math.min(1,t));
+    const stops=['#fef3c7','#fde68a','#facc15','#f59e0b'];
+    const idx=Math.min(stops.length-2,Math.floor(t*(stops.length-1)));
+    const lt=t*(stops.length-1)-idx; return lerpColor(stops[idx],stops[idx+1],lt);
+  }
+  function lerpColor(a,b,t){ const pa=hexToRgb(a),pb=hexToRgb(b); const r=Math.round(pa.r+(pb.r-pa.r)*t), g=Math.round(pa.g+(pb.g-pa.g)*t), bl=Math.round(pa.b+(pb.b-pa.b)*t); return `rgb(${r},${g},${bl})`; }
+  function hexToRgb(h){ const m=/^#?([\da-f]{2})([\da-f]{2})([\da-f]{2})$/i.exec(h); return m?{r:parseInt(m[1],16),g:parseInt(m[2],16),b:parseInt(m[3],16)}:{r:245,g:158,b:11}; }
+
+  function draw(){
+    ctx.clearRect(0,0,canvas.width/DPR,canvas.height/DPR);
+    const s = state.cellSize*hiveScale;
+
+    // grid
+    for(const c of state.cells.values()){
+      hexPath(c.x,c.y,s);
+      ctx.strokeStyle = c.built? 'rgba(255,255,255,.08)' : 'rgba(255,255,255,.03)';
+      ctx.stroke();
+    }
+
+    // built cells w/ honey gradient fill
+    for(const c of state.cells.values()) if(c.built){
+      const r = s-1.5; const t = c.honey;
+      const g = ctx.createRadialGradient(c.x,c.y,r*0.2,c.x,c.y,r);
+      g.addColorStop(0,'rgba(255,255,255,.06)');
+      g.addColorStop(1,honeyColor(t));
+      hexPath(c.x,c.y,r); ctx.fillStyle=g; ctx.fill(); ctx.strokeStyle='rgba(255,255,255,.10)'; ctx.stroke();
+    }
+
+    // boundary highlight
+    ctx.save(); ctx.globalAlpha=0.9; for(const k of state.boundary){ const c=state.cells.get(k); if(!c) continue; hexPath(c.x,c.y,s-1); ctx.strokeStyle='rgba(72,191,227,.28)'; ctx.stroke(); } ctx.restore();
+
+    // entrance & field markers
+    dot(state.entrance.x, state.entrance.y, 5, '#94a3b8');
+    dot(state.field.x, state.field.y, 4, '#9fbad3');
+
+    // trails
+    ctx.lineWidth=1; ctx.strokeStyle='rgba(255,255,255,.12)';
+    for(const b of state.bees){ if(b.trail.length<3) continue; ctx.beginPath(); for(let i=0;i<b.trail.length;i++){ const p=b.trail[i]; i?ctx.lineTo(p.x,p.y):ctx.moveTo(p.x,p.y);} ctx.stroke(); }
+
+    // bees
+    for(const b of state.bees){ const w=Math.max(1.5,2.2+(b.cargo*0.8)); ctx.save(); ctx.translate(b.x,b.y); ctx.fillStyle='#111'; ctx.beginPath(); ctx.ellipse(0,0,w,w*0.7,0,0,Math.PI*2); ctx.fill(); ctx.fillStyle='#fbbf24'; ctx.fillRect(-w*0.6,-w*0.25,w*0.4,w*0.5); ctx.fillRect(w*0.2,-w*0.25,w*0.4,w*0.5); ctx.globalAlpha=.55; ctx.fillStyle='#e5f4ff'; ctx.beginPath(); ctx.ellipse(-w*0.1,-w*0.9,w*0.8,w*0.5,-0.3,0,Math.PI*2); ctx.fill(); ctx.beginPath(); ctx.ellipse(w*0.1,-w*0.9,w*0.8,w*0.5,0.3,0,Math.PI*2); ctx.fill(); ctx.restore(); }
+    
+    // HUD stores bar
+    const stores = state.stores; const maxBar=180; const x0=16,y0=16,h=10; const w=Math.max(6,Math.min(maxBar,stores*12));
+    ctx.fillStyle='rgba(255,255,255,.08)'; ctx.fillRect(x0,y0,maxBar,h);
+    const grd = ctx.createLinearGradient(x0,y0,x0+maxBar,y0); grd.addColorStop(0,'#fde68a'); grd.addColorStop(1,'#f59e0b');
+    ctx.fillStyle=grd; ctx.fillRect(x0,y0,w,h); ctx.fillStyle='rgba(255,255,255,.6)'; ctx.font='12px system-ui'; ctx.fillText('Stores', x0+maxBar+8, y0+h-1);
+  }
+  function dot(x,y,r,col){ ctx.beginPath(); ctx.arc(x,y,r,0,Math.PI*2); ctx.fillStyle=col; ctx.fill(); }
+
+  // --- Main loop
+  function loop(ts){ if(!state.lastTs) state.lastTs=ts; const raw=ts-state.lastTs; state.lastTs=ts; const dt=Math.min(50,raw)*timeScale; if(running){ buildStep(dt); updateBees(dt); } draw(); requestAnimationFrame(loop); }
+
+  // --- Diagnostics
+  function runDiagnostics(){ try{ const col=honeyColor(0.5); const g=ctx.createLinearGradient(0,0,10,0); g.addColorStop(0,'#000'); g.addColorStop(1,col); diag.classList.remove('fail'); diag.style.display='none'; } catch(e){ diag.textContent='Diagnostics failed: '+e.message; diag.classList.add('fail'); console.warn('Diagnostics failed',e); } }
+
+  // --- Wiring
+  elSpeed.addEventListener('input', ()=>{ timeScale=+elSpeed.value; spdVal.textContent=timeScale.toFixed(2)+'×'; });
+  elScale.addEventListener('input', ()=>{ hiveScale=+elScale.value; sclVal.textContent=hiveScale.toFixed(2); recalcPositions(); });
+  elTrail.addEventListener('input', ()=>{ beeTrailLen=+elTrail.value|0; trlVal.textContent=beeTrailLen; });
+  elSize.addEventListener('input', ()=>{ sizeVal.textContent=elSize.value; });
+  elRes.addEventListener('input', ()=>{ resVal.textContent=(+elRes.value).toFixed(2); });
+  btnToggle.addEventListener('click', ()=>{ running=!running; btnToggle.textContent = running? '⏸ Pause' : '⏯ Start'; });
+  btnReset.addEventListener('click', ()=>{ reset(); running=true; btnToggle.textContent='⏸ Pause'; });
+
+  function reset(){ state.stores=0; state.lastTs=0; hiveScale=+elScale.value; timeScale=+elSpeed.value; beeTrailLen=+elTrail.value|0; pregenGrid(); refreshBuiltList(); spawnBees(); draw(); }
+
+  // Fast list of built cells
+  let builtCellList=[]; function refreshBuiltList(){ builtCellList=[]; for(const c of state.cells.values()) if(c.built) builtCellList.push(c); }
+
+  // Init
+  (function init(){
+    canvas.style.width='100vw'; canvas.style.height='100vh';
+    resize(); pregenGrid(); refreshBuiltList(); spawnBees(); draw(); runDiagnostics(); requestAnimationFrame(loop);
+  })();
+
+  // utils
+  function jitter(p,amp){ return {x:p.x+(Math.random()*2-1)*amp, y:p.y+(Math.random()*2-1)*amp}; }
+})();
+</script>
+</body>
+</html>
